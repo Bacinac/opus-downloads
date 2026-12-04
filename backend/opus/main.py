@@ -47,6 +47,7 @@ _MODULE_CALLS = frozenset({
     ("POST", "/api/search"),
     ("POST", "/api/inspect"),
     ("POST", "/api/grab"),
+    ("GET", "/api/jobs/unclaimed"),
 })
 
 
@@ -63,10 +64,11 @@ def _module_route(request: Request) -> bool:
     if (request.method, request.url.path) in _MODULE_CALLS:
         return True
     parts = request.url.path.split("/")
-    return (request.method in {"GET", "DELETE"}
-            and len(parts) == 4
-            and parts[:3] == ["", "api", "jobs"]
-            and bool(parts[3]))
+    if len(parts) < 4 or parts[:3] != ["", "api", "jobs"] or not parts[3]:
+        return False
+    if len(parts) == 4:
+        return request.method in {"GET", "DELETE"}
+    return request.method == "POST" and parts[4:] == ["claim"]
 
 
 async def refusal(request: Request) -> JSONResponse | None:

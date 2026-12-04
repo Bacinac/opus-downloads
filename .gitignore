@@ -18,3 +18,11 @@ plugins/*
 
 # Deployment inventory of the live installations; deploy/hosts.conf.example is the template.
 /deploy/hosts.conf
+
+# Agent memory published from Ponistra, kept on this machine
+CLAUDE.local.md
+AGENTS.override.md
+.agents/rules/memory.md
+.claude/skills/memory-*
+.agents/skills/memory-*
+.claude/settings.local.json

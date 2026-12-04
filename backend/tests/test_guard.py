@@ -174,3 +174,28 @@ async def test_the_admin_reissues_the_token_library_calls_with(api, token):
 async def test_the_api_does_not_describe_itself(browser, roster):
     for path in ("/docs", "/redoc", "/openapi.json"):
         assert (await browser.get(path, headers=carrying(roster("filip")))).status_code == 404
+
+
+async def test_a_module_takes_over_a_hand_grab_once(browser, token):
+    async def add(app, state=JobState.COMPLETE, landing="/landing/stream/manual/A - B"):
+        job = Job(id=uuid.uuid4().hex, engine="ytdlp", app=app, namespace="manual", title="A - B",
+                  grab_ref={"engine": "ytdlp"}, job_ref={}, state=state, landing_path=landing)
+        async with SessionLocal() as session:
+            session.add(job)
+            await session.commit()
+        return job.id
+
+    hand, running, owned = await add(None), await add(None, JobState.DOWNLOADING, None), await add("library")
+    headers = {opus_auth.TOKEN_HEADER: token}
+    listed = await browser.get("/api/jobs/unclaimed", headers=headers)
+    assert listed.status_code == 200 and [j["id"] for j in listed.json()] == [hand]
+    assert running not in str(listed.json()) and owned not in str(listed.json())
+
+    taken = await browser.post(f"/api/jobs/{hand}/claim", headers=headers)
+    assert taken.status_code == 200 and taken.json()["app"] == "library"
+    assert (await browser.get(f"/api/jobs/{hand}", headers=headers)).status_code == 200
+    assert (await browser.post(f"/api/jobs/{hand}/claim", headers=headers)).status_code == 409
+    assert (await browser.post(f"/api/jobs/{owned}/claim", headers=headers)).status_code == 409
+    assert (await browser.post("/api/jobs/missing/claim", headers=headers)).status_code == 404
+    assert (await browser.get("/api/jobs/unclaimed", headers=headers)).json() == []
+    assert (await browser.post(f"/api/jobs/{hand}/other", headers=headers)).status_code == 403

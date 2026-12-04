@@ -175,6 +175,32 @@ async def get(job_id: str, app: str | None = None) -> Job:
     return job
 
 
+async def unclaimed() -> list[Job]:
+    """Finished grabs nobody owns: what the administrator took by hand from the
+    search page, waiting for the module whose shelf it belongs on."""
+    async with SessionLocal() as session:
+        result = await session.execute(select(Job).where(
+            Job.app.is_(None), Job.state == JobState.COMPLETE,
+            Job.landing_path.isnot(None)).order_by(Job.created_at))
+        return list(result.scalars())
+
+
+async def claim(job_id: str, app: str | None) -> Job:
+    """Hand an owner-less job to the module that will import it, so it follows
+    and drops it as one of its own from here on."""
+    if not app:
+        raise JobError("only a module can take over a job")
+    async with SessionLocal() as session:
+        taken = await session.execute(update(Job).where(
+            Job.id == job_id, Job.app.is_(None)).values(app=app))
+        await session.commit()
+    if not taken.rowcount:
+        await get(job_id)
+        raise JobError(f"job {job_id} already belongs to a module")
+    await _record(job_id, "claimed", app)
+    return await get(job_id, app)
+
+
 async def listing() -> list[Job]:
     async with SessionLocal() as session:
         result = await session.execute(select(Job).order_by(Job.created_at.desc()))

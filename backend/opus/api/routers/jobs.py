@@ -41,6 +41,17 @@ async def list_jobs():
     return [job_service.to_dict(job) for job in await job_service.listing()]
 
 
+@router.get("/jobs/unclaimed")
+async def unclaimed_jobs():
+    return [job_service.to_dict(job) for job in await job_service.unclaimed()]
+
+
+@router.post("/jobs/{job_id}/claim")
+async def claim(request: Request, job_id: str):
+    job = await job_service.claim(job_id, getattr(request.state, "module_app", None))
+    return job_service.to_dict(job)
+
+
 @router.get("/jobs/{job_id}")
 async def job_status(request: Request, job_id: str, runtime: RuntimeConfig = Depends(current_runtime)):
     job, live = await job_service.refresh(runtime, job_id,
