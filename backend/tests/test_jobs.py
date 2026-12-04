@@ -319,3 +319,20 @@ async def test_a_landing_path_outside_the_engine_is_refused(api, monkeypatch):
     resp = await api.get(f"/api/jobs/{job}")
     assert resp.status_code == 502 and "not inside its landing directory" in resp.json()["detail"]
     assert (await stored(job)).landing_path is None
+
+
+async def test_a_hand_grab_nobody_follows_is_asked_when_hand_grabs_are_listed(api, monkeypatch):
+    answering(monkeypatch, JobStatus("complete", progress=1.0))
+
+    async def landed(self, job_ref):
+        return "/downloads/complete/music/A - B"
+
+    monkeypatch.setattr(sabnzbd.SabnzbdEngine, "completed_path", landed)
+    monkeypatch.setattr(sabnzbd.SabnzbdEngine, "landed", lambda self, path: "/landing/usenet/manual/A - B")
+    job = await add()
+    async with SessionLocal() as session:
+        await session.execute(update(Job).where(Job.id == job).values(app=None))
+        await session.commit()
+    listed = (await api.get("/api/jobs/unclaimed")).json()
+    assert [(j["id"], j["state"], j["landing_path"]) for j in listed] == [
+        (job, "complete", "/landing/usenet/manual/A - B")]

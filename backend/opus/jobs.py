@@ -21,7 +21,7 @@ from sqlalchemy.exc import IntegrityError
 
 from opus.db import SessionLocal
 from opus import claims
-from opus.engines.base import Engine, EngineMode, Grabber
+from opus.engines.base import Engine, EngineError, EngineMode, Grabber
 from opus.engines.registry import EngineRefused, UnknownEngine, build_engine
 from opus.models import Job, JobEvent, JobState
 from opus.redaction import redacted
@@ -175,9 +175,21 @@ async def get(job_id: str, app: str | None = None) -> Job:
     return job
 
 
-async def unclaimed() -> list[Job]:
+async def unclaimed(runtime: RuntimeConfig) -> list[Job]:
     """Finished grabs nobody owns: what the administrator took by hand from the
-    search page, waiting for the module whose shelf it belongs on."""
+    search page, waiting for the module whose shelf it belongs on.
+
+    A row moves only when somebody asks its engine, and nobody follows a hand
+    grab once its page is closed, so the unfinished ones are asked here."""
+    async with SessionLocal() as session:
+        result = await session.execute(select(Job.id).where(
+            Job.app.is_(None), Job.state.in_((JobState.QUEUED, JobState.DOWNLOADING))))
+        running = list(result.scalars())
+    for job_id in running:
+        try:
+            await refresh(runtime, job_id)
+        except (JobError, EngineError) as exc:
+            log.warning("hand grab %s could not be followed: %s", job_id, exc)
     async with SessionLocal() as session:
         result = await session.execute(select(Job).where(
             Job.app.is_(None), Job.state == JobState.COMPLETE,

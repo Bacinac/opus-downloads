@@ -42,8 +42,8 @@ async def list_jobs():
 
 
 @router.get("/jobs/unclaimed")
-async def unclaimed_jobs():
-    return [job_service.to_dict(job) for job in await job_service.unclaimed()]
+async def unclaimed_jobs(runtime: RuntimeConfig = Depends(current_runtime)):
+    return [job_service.to_dict(job) for job in await job_service.unclaimed(runtime)]
 
 
 @router.post("/jobs/{job_id}/claim")
