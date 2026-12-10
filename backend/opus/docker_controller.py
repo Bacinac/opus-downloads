@@ -24,6 +24,7 @@ from fastapi.responses import Response
 from opus.config import settings
 from opus.containers import (
     API_VERSION,
+    LOG_CONFIG,
     OWNER_LABEL,
     SOLVER_IMAGE,
     TUNNEL_IMAGE,
@@ -119,11 +120,12 @@ def _valid_envelope(body: dict, engine: str, role: str) -> bool:
 
 def _valid_host(host: dict, tunnel: bool) -> bool:
     if set(host) - {"Binds", "Tmpfs", "RestartPolicy", "NetworkMode", "CapAdd", "Devices", "Memory",
-                    "PidsLimit"}:
+                    "PidsLimit", "LogConfig"}:
         return False
     limits = ((settings.vpn_memory_limit_bytes, settings.vpn_pids_limit)
               if tunnel else (settings.engine_memory_limit_bytes, settings.engine_pids_limit))
     return (host.get("RestartPolicy") == {"Name": "unless-stopped"}
+            and host.get("LogConfig") == LOG_CONFIG
             and (host.get("Memory"), host.get("PidsLimit")) == limits
             and isinstance(host.get("Binds"), list))
 

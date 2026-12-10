@@ -10,20 +10,20 @@
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "test": "vitest run"
   },
-  "//typescript": "typescript is held at ^6, NOT ^7: @sveltejs/kit 3.1.0 (latest) declares peerOptional typescript ^6.0.0, and svelte-check 4.7.7 ^5.0.0 || ^6.0.0, so TS 7 (the native compiler) fails to resolve. Raise this the moment both widen that peer range. Verified 2026-10-24.",
+  "//typescript": "typescript is held at ^6, NOT ^7: svelte-check 4.7.9 (latest) declares peer typescript ^5.0.0 || ^6.0.0, so TS 7 (the native compiler) fails to resolve; @sveltejs/kit 3.5.2 already allows ^7.1.0. Raise this the moment svelte-check widens its peer range. Verified 2026-12-10.",
   "devDependencies": {
-    "@sveltejs/adapter-node": "^6.0.0",
-    "@sveltejs/adapter-static": "^4.0.0",
-    "@sveltejs/kit": "^3.1.0",
-    "@sveltejs/vite-plugin-svelte": "^7.3.1",
-    "@types/node": "^24.19.2",
+    "@sveltejs/adapter-node": "^6.0.7",
+    "@sveltejs/adapter-static": "^4.0.1",
+    "@sveltejs/kit": "^3.5.2",
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "@types/node": "^24.19.5",
     "happy-dom": "^21.0.4",
-    "svelte": "^5.57.2",
-    "svelte-check": "^4.7.7",
+    "svelte": "^5.60.2",
+    "svelte-check": "^4.7.9",
     "thumbhash": "^0.1.1",
     "typescript": "^6.0.3",
-    "vite": "^8.3.5",
-    "vitest": "^5.0.5"
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2"
   },
   "dependencies": {
     "http-proxy-3": "^2.0.2"

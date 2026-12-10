@@ -1,8 +1,7 @@
 # OPUS · Downloads deployment inventory. Copy this file to deploy/hosts.conf
 # (git-ignored) and list your own instances there. One line per instance:
-#   <name> <ssh-host> <lxc-id> <path-on-proxmox-host> <path-in-lxc>
+#   <name> <ssh-host> <incus-guest> <path-in-guest>
 #
-# deploy/prod.sh <name> ships the pushed HEAD of this checkout (git archive) to
-# the Proxmox host and brings the stack up inside the LXC, which sees
-# <path-on-proxmox-host> at <path-in-lxc> through a bind mount.
-prod root@192.0.2.10 103 /srv/opus/opus-downloads /srv/opus-downloads
+# deploy/prod.sh <name> ships the pushed HEAD of this checkout (git archive)
+# over ssh as root into the Incus guest and brings the stack up there.
+prod root@192.0.2.10 opus /srv/opus-downloads

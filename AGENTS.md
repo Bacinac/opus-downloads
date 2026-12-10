@@ -10,8 +10,8 @@ The whole text of a rule in brackets: the `memory_read` tool.
 
 ### Further rules
 
-- Give a bundled engine exactly the configuration Downloads declares: provisioning reconciles (creates the declared folders, removes the rest) and verifies by reading back; an adopted engine is touched only where Downloads made something. `[opus-downloads/bundled-config-declared]`
 - Run every engine as the application's UID (`OPUS_APP_UID`, 1000), never root; an import failing with "Permission denied" over `/downloads/...` means an engine wrote as another user. `[opus-downloads/engine-uid]`
+- Give a bundled engine exactly the configuration Downloads declares: provisioning reconciles (creates the declared folders, removes the rest) and verifies by reading back; an adopted engine is touched only where Downloads made something. `[opus-downloads/bundled-config-declared]`
 - Fail every in-process run still active at startup (`runner.recover()`) and never resume one; an in-process engine reports progress regularly, and cancel waits for the task to end before removing its folder. `[opus-downloads/in-process-runs]`
 - Give a bundled engine no host port and no login of its own: it is reached only through Downloads, and an engine that publishes a port must keep its door. `[opus-downloads/no-engine-door]`
 - Keep what Downloads generates or learns for a bundled engine under `<engine>_bundled_<key>`, apart from an adopted instance's settings, and give any other per-instance setting the same split. `[opus-downloads/per-instance-credentials]`

@@ -30,9 +30,15 @@ log = logging.getLogger(__name__)
 API_VERSION = "v1.44"
 OWNER_LABEL = "biz.boskovic.opus"
 SPEC_LABEL = f"{OWNER_LABEL}.spec"
-SOLVER_IMAGE = "ghcr.io/flaresolverr/flaresolverr:latest"
-# gluetun's release line; its :latest is built from every commit to master
-TUNNEL_IMAGE = "qmcgaw/gluetun:v3"
+# Every image is named by its exact release. ensure() pulls only when a
+# definition changes, so a moving tag would hold each install at whatever it
+# meant on the day it first ran; raising a version here is the change that
+# pulls the new one and replaces the container.
+SOLVER_IMAGE = "ghcr.io/flaresolverr/flaresolverr:v3.5.2"
+TUNNEL_IMAGE = "qmcgaw/gluetun:v3.41.3"
+# Docker's default json-file log grows without end inside an engine that runs
+# for months; this is the same bound OPUS's own containers carry.
+LOG_CONFIG = {"Type": "json-file", "Config": {"max-size": "20m", "max-file": "3"}}
 SOLVER_PORT = 8191
 # gluetun's own HTTP proxy, on the port it listens on unless told otherwise
 TUNNEL_PROXY_PORT = 8888
@@ -230,6 +236,7 @@ def engine_spec(spec: EngineSpec, env: dict[str, str], use_vpn: bool,
         "RestartPolicy": {"Name": "unless-stopped"},
         "Memory": settings.engine_memory_limit_bytes,
         "PidsLimit": settings.engine_pids_limit,
+        "LogConfig": LOG_CONFIG,
     }
     if use_vpn:
         host["NetworkMode"] = f"container:{vpn_name(spec.name)}"
@@ -267,6 +274,7 @@ def vpn_spec(spec: EngineSpec, env: dict[str, str]) -> dict:
             "RestartPolicy": {"Name": "unless-stopped"},
             "Memory": settings.vpn_memory_limit_bytes,
             "PidsLimit": settings.vpn_pids_limit,
+            "LogConfig": LOG_CONFIG,
         },
     }
 
@@ -284,6 +292,7 @@ def solver_spec(spec: EngineSpec, use_vpn: bool) -> dict:
         "RestartPolicy": {"Name": "unless-stopped"},
         "Memory": settings.engine_memory_limit_bytes,
         "PidsLimit": settings.engine_pids_limit,
+        "LogConfig": LOG_CONFIG,
     }
     container: dict[str, Any] = {
         "Image": SOLVER_IMAGE,

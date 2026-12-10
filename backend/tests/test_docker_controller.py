@@ -23,6 +23,7 @@ def _engine_spec(name="sabnzbd"):
             "RestartPolicy": {"Name": "unless-stopped"},
             "Memory": settings.engine_memory_limit_bytes,
             "PidsLimit": settings.engine_pids_limit,
+            "LogConfig": containers.LOG_CONFIG,
         },
         "NetworkingConfig": {"EndpointsConfig": {settings.engine_network: {}}},
     }
@@ -33,7 +34,7 @@ def test_controller_allows_only_the_catalogued_engine_contract():
     assert docker_controller._allowed("POST", "containers/create", {"name": "opus_sabnzbd"}, body)
     assert docker_controller._allowed("POST", "images/create",
                                       {"fromImage": body["Image"]}, None)
-    assert docker_controller._allowed("GET", "images/lscr.io/linuxserver/sabnzbd:latest/json", {}, None)
+    assert docker_controller._allowed("GET", f"images/{body['Image']}/json", {}, None)
     assert docker_controller._allowed("POST", "containers/opus_sabnzbd/start", {}, None)
 
 
@@ -49,6 +50,31 @@ def test_controller_refuses_a_bundled_engine_without_its_resource_limits():
     body = _engine_spec()
     body["HostConfig"]["Memory"] = settings.engine_memory_limit_bytes + 1
     assert not docker_controller._allowed("POST", "containers/create", {"name": "opus_sabnzbd"}, body)
+
+
+@pytest.mark.parametrize("log", [None, {"Type": "json-file"},
+                                 {"Type": "json-file", "Config": {"max-size": "2g", "max-file": "3"}}])
+def test_controller_refuses_an_engine_whose_log_is_not_bounded(log):
+    body = _engine_spec()
+    if log is None:
+        del body["HostConfig"]["LogConfig"]
+    else:
+        body["HostConfig"]["LogConfig"] = log
+    assert not docker_controller._allowed("POST", "containers/create", {"name": "opus_sabnzbd"}, body)
+
+
+@pytest.mark.parametrize("use_vpn", [False, True])
+def test_every_container_opus_defines_bounds_its_log(use_vpn):
+    spec = docker_controller.SPEC_BY_NAME["prowlarr"]
+    for definition in (containers.engine_spec(spec, {}, use_vpn), containers.vpn_spec(spec, {}),
+                       containers.solver_spec(spec, use_vpn)):
+        assert definition["HostConfig"]["LogConfig"] == containers.LOG_CONFIG
+
+
+def test_every_image_is_named_by_its_exact_release():
+    for image in docker_controller._IMAGES:
+        tag = image.rsplit(":", 1)[-1]
+        assert tag != "latest" and tag.count(".") >= 2, image
 
 
 def test_controller_accepts_only_the_vpn_tunnel_resource_profile():
