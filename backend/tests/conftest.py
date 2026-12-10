@@ -59,6 +59,10 @@ async def clean(pool, monkeypatch, tmp_path):
     runner._slots.clear()
     provision.failures.clear()
     provision._locks.clear()
+    provision.unlinked.clear()
+    if provision._relinking is not None:
+        provision._relinking.cancel()
+        provision._relinking = None
     engines._answers.clear()
     async with db.SessionLocal() as session:
         await session.execute(text("TRUNCATE job_events, jobs, runs, settings"))

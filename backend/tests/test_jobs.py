@@ -10,7 +10,7 @@ from opus import db
 from opus.config import settings
 from opus.db import SessionLocal
 from opus.engines import sabnzbd
-from opus.engines.base import JobStatus
+from opus.engines.base import ContentFile, JobStatus
 from opus.models import Job, JobState
 from opus.settings_store import store_credentials
 
@@ -120,6 +120,17 @@ async def test_a_seen_job_records_its_progress_and_when_it_was_seen(api, monkeyp
     assert body["seen_at"] is not None
     assert datetime.now(timezone.utc) - row.seen_at < timedelta(seconds=10)
     assert row.state is JobState.DOWNLOADING
+
+
+async def test_a_job_says_what_its_download_holds_once_the_engine_knows(api, monkeypatch):
+    answering(monkeypatch, JobStatus(state="downloading", files=[
+        ContentFile("Album/01 A.flac", 31_000_000), ContentFile("Album/cover.jpg", 400_000)]))
+    job = await add()
+    body = (await api.get(f"/api/jobs/{job}")).json()
+    assert body["files"] == [{"name": "Album/01 A.flac", "size": 31_000_000},
+                             {"name": "Album/cover.jpg", "size": 400_000}]
+    listed = (await api.get("/api/jobs")).json()
+    assert listed[0]["files"] == []
 
 
 async def test_no_database_connection_is_held_while_the_engine_answers(api, monkeypatch):

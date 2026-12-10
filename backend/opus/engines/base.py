@@ -123,6 +123,10 @@ class JobStatus:
     # grab that is a moment's lag; long after, the engine has lost it — and only
     # the job's own row knows how long it has been
     seen: bool = True
+    # what the download holds, once the engine knows: a magnet learns its file
+    # list only from the swarm, and the caller may want to drop a release whose
+    # files are not what its title promised before the bytes arrive
+    files: list[ContentFile] = field(default_factory=list)
 
 
 def unseen(detail: str) -> JobStatus:

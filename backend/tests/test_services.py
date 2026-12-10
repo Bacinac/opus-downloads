@@ -263,6 +263,8 @@ async def test_qbittorrent_status(route, torrent, expected):
     def handler(request):
         if request.url.path == "/api/v2/auth/login":
             return httpx.Response(204)
+        if request.url.path == "/api/v2/torrents/files":
+            return httpx.Response(200, json=[{"name": "x", "size": 1}])
         return httpx.Response(200, json=[{**torrent, "name": "x", "eta": 8640000}])
     route(handler)
     eng = engine(qbittorrent.QbittorrentEngine, "qbittorrent", "http://qbt:8090",
@@ -336,6 +338,122 @@ async def test_a_prowlarr_link_that_serves_the_torrent_adds_the_file(route):
                           "magnet": "http://prowlarr/9/download?link=abc"}, "video")
     assert job["hash"] == hashlib.sha1(qbittorrent._bencode({b"name": b"x", b"length": 1})).hexdigest()
     assert b"application/x-bittorrent" in added[0].content
+
+
+def qbt_reading(route, served):
+    def handler(request):
+        if request.url.host in ("prowlarr", "indexer"):
+            return served(request)
+        raise AssertionError(f"inspect asked qBittorrent itself: {request.url}")
+    route(handler)
+    return engine(qbittorrent.QbittorrentEngine, "qbittorrent", "http://qbt:8090",
+                  f"{settings.landing_root}/torrent")
+
+
+def bencoded(info):
+    return qbittorrent._bencode({b"announce": b"http://tracker/a", b"info": info})
+
+
+async def test_a_single_file_torrent_declares_that_file(route):
+    torrent = bencoded({b"name": b"Film.2001.mkv", b"length": 4_700_000_000,
+                        b"piece length": 1, b"pieces": b""})
+    eng = qbt_reading(route, lambda r: httpx.Response(200, content=torrent))
+    contents = await eng.inspect({"engine": "qbittorrent",
+                                  "magnet": "http://prowlarr/9/download?link=abc"})
+    assert contents.available
+    assert [(f.name, f.size) for f in contents.files] == [("Film.2001.mkv", 4_700_000_000)]
+
+
+async def test_a_folder_torrent_declares_its_files_under_the_folder_without_padding(route):
+    torrent = bencoded({b"name": b"Album (2001)", b"files": [
+        {b"length": 31_000_000, b"path": [b"CD1", b"01 A.flac"]},
+        {b"length": 1_000, b"path": [b".pad", b"1000"], b"attr": b"p"},
+        {b"length": 400_000, b"path": [b"cover.jpg"],
+         b"path.utf-8": ["cover.jpg".encode()]},
+        {b"length": 7, b"path": [b"x"], b"path.utf-8": ["Čćž.txt".encode()]},
+    ]})
+    eng = qbt_reading(route, lambda r: httpx.Response(200, content=torrent))
+    contents = await eng.inspect({"engine": "qbittorrent", "torrent_url": "http://indexer/dl/1"})
+    assert [(f.name, f.size) for f in contents.files] == [
+        ("Album (2001)/CD1/01 A.flac", 31_000_000), ("Album (2001)/cover.jpg", 400_000),
+        ("Album (2001)/Čćž.txt", 7)]
+
+
+async def test_a_v2_torrent_declares_the_files_of_its_tree(route):
+    torrent = bencoded({b"name": b"Show.S01", b"meta version": 2, b"file tree": {
+        b"E01.mkv": {b"": {b"length": 900, b"pieces root": b"r"}},
+        b"Subs": {b"E01.srt": {b"": {b"length": 30}}},
+    }})
+    eng = qbt_reading(route, lambda r: httpx.Response(200, content=torrent))
+    contents = await eng.inspect({"engine": "qbittorrent", "torrent_url": "http://indexer/dl/2"})
+    assert sorted((f.name, f.size) for f in contents.files) == [
+        ("Show.S01/E01.mkv", 900), ("Show.S01/Subs/E01.srt", 30)]
+
+
+@pytest.mark.parametrize("ref", [
+    {"magnet": "magnet:?xt=urn:btih:113F96A92162FB8FCFE51A8FAFB8B76CEF483CFB"},
+    {"magnet": "http://prowlarr/8/download?link=abc"},
+])
+async def test_a_magnet_cannot_be_looked_inside_and_says_why(route, ref):
+    eng = qbt_reading(route, lambda r: httpx.Response(
+        301, headers={"location": "magnet:?xt=urn:btih:113F96A92162FB8FCFE51A8FAFB8B76CEF483CFB"}))
+    contents = await eng.inspect({"engine": "qbittorrent", **ref})
+    assert not contents.available and contents.files == []
+    assert "metadata" in contents.detail
+
+
+async def test_what_is_not_a_torrent_cannot_be_looked_inside_and_keeps_the_key(route):
+    eng = qbt_reading(route, lambda r: httpx.Response(200, content=b"<html>login</html>"))
+    contents = await eng.inspect({"engine": "qbittorrent",
+                                  "torrent_url": "http://indexer/dl?apikey=hunter2"})
+    assert not contents.available and "not a torrent" in contents.detail
+    assert "hunter2" not in contents.detail
+
+
+async def test_an_indexer_that_fails_cannot_be_looked_inside_and_keeps_the_key(route):
+    eng = qbt_reading(route, lambda r: httpx.Response(500))
+    contents = await eng.inspect({"engine": "qbittorrent",
+                                  "torrent_url": "http://indexer/dl?apikey=hunter2"})
+    assert not contents.available and "could not be read" in contents.detail
+    assert "hunter2" not in contents.detail
+
+
+async def test_qbittorrent_status_lists_the_files_once_it_has_the_metadata(route):
+    asked = []
+
+    def handler(request):
+        asked.append(request.url.path)
+        if request.url.path == "/api/v2/auth/login":
+            return httpx.Response(204)
+        if request.url.path == "/api/v2/torrents/files":
+            assert request.url.params["hash"] == "h"
+            return httpx.Response(200, json=[
+                {"index": 0, "name": "Album/01 A.flac", "size": 31_000_000, "priority": 1},
+                {"index": 1, "name": "Album/01 A.mp3.exe", "size": 2_000, "priority": 1}])
+        return httpx.Response(200, json=[{"state": "downloading", "progress": 0.1,
+                                          "name": "Album", "eta": 60}])
+    route(handler)
+    eng = engine(qbittorrent.QbittorrentEngine, "qbittorrent", "http://qbt:8090",
+                 f"{settings.landing_root}/torrent")
+    status = await eng.status({"hash": "h"})
+    assert [(f.name, f.size) for f in status.files] == [
+        ("Album/01 A.flac", 31_000_000), ("Album/01 A.mp3.exe", 2_000)]
+
+
+async def test_a_magnet_still_fetching_its_metadata_lists_no_files(route):
+    asked = []
+
+    def handler(request):
+        asked.append(request.url.path)
+        if request.url.path == "/api/v2/auth/login":
+            return httpx.Response(204)
+        return httpx.Response(200, json=[{"state": "metaDL", "progress": 0, "name": "h"}])
+    route(handler)
+    eng = engine(qbittorrent.QbittorrentEngine, "qbittorrent", "http://qbt:8090",
+                 f"{settings.landing_root}/torrent")
+    status = await eng.status({"hash": "h"})
+    assert status.state == "downloading" and status.files == []
+    assert "/api/v2/torrents/files" not in asked
 
 
 def test_a_base32_magnet_names_the_same_infohash():

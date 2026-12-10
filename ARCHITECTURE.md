@@ -108,10 +108,10 @@ running instance (SABnzbd's `complete_dir`, qBittorrent's `save_path`, slskd's
 ```
 GET    /api/engines                                catalogue, with each engine's state and health
 POST   /api/search   {query, type, app, engines?}  normalised release candidates
-POST   /api/inspect  {grab_ref}                    what a release declares it holds
+POST   /api/inspect  {grab_ref}                    what a release declares it holds (NZB, .torrent, peer list)
 POST   /api/grab     {grab_ref, namespace, app}    → {job_id}
 GET    /api/jobs                                   every job
-GET    /api/jobs/{id}                              asks the owning engine right then
+GET    /api/jobs/{id}                              asks the owning engine right then; `files` once it knows them
 DELETE /api/jobs/{id}                              cancels on the engine and drops the job
 GET/PUT /api/settings                              engine configuration (secrets write-only)
 ```

@@ -143,6 +143,7 @@ async def take_down(docker: Docker, spec: EngineSpec, use_vpn: bool) -> dict:
             await teardown(docker, solver_name(spec.name))
         await teardown(docker, vpn_name(spec.name))
         failures.pop(spec.name, None)
+        unlinked.pop(spec.name, None)
         return await describe(docker, spec, use_vpn)
 
 
@@ -165,6 +166,7 @@ async def pause(docker: Docker, spec: EngineSpec, use_vpn: bool) -> dict:
             if info["present"]:
                 await docker.stop(name)
         failures.pop(spec.name, None)
+        unlinked.pop(spec.name, None)
         return await describe(docker, spec, use_vpn)
 
 
@@ -188,7 +190,7 @@ async def describe(docker: Docker, spec: EngineSpec, use_vpn: bool) -> dict:
     """What the engine's card shows about the container behind it, and why the
     last attempt to bring it up did not work, if it did not."""
     engine = await state(docker, container_name(spec.name))
-    if failure := failures.get(spec.name):
+    if failure := failures.get(spec.name) or unlinked.get(spec.name):
         engine["error"] = failure
     if not use_vpn:
         return engine
@@ -294,8 +296,61 @@ async def _start(name: str, previous: dict[str, str]) -> dict:
         "configured": sorted(learned),
         "health": await await_ready(engine),
         "folders": await ensure_content(engine, runtime),
-        "linked": await prowlarr.link_clients(docker, runtime),
+        "linked": await _link(docker, runtime),
     }
+
+
+# Why Prowlarr does not hold a grab client OPUS runs, until it takes it. The
+# client works for OPUS's own grabs either way, so this is not a failed start —
+# but Prowlarr's own sending does not, and it is said on the client's card and
+# tried again rather than left as it was found on one bad moment, like a
+# tunnel being rebuilt.
+unlinked: dict[str, str] = {}
+RELINK_SECONDS = (15, 30, 60, 120, 300, 600)
+_relinking: asyncio.Task | None = None
+
+
+async def _link(docker: Docker, runtime: RuntimeConfig) -> list[str]:
+    outcome = await prowlarr.link_clients(docker, runtime)
+    # a client no longer asked for — not bundled, or no Prowlarr of OPUS's up
+    # to hold it — has nothing left to be refused
+    for name in unlinked.keys() - outcome.keys():
+        unlinked.pop(name)
+    for name, refusal in outcome.items():
+        if refusal is None:
+            unlinked.pop(name, None)
+        else:
+            unlinked[name] = redacted(refusal)
+            log.warning("%s: %s", name, unlinked[name])
+    if unlinked:
+        _relink_later()
+    return sorted(name for name, refusal in outcome.items() if refusal is None)
+
+
+def _relink_later() -> None:
+    global _relinking
+    if _relinking is None or _relinking.done():
+        _relinking = asyncio.create_task(_relink())
+        _relinking.add_done_callback(_relinked)
+
+
+async def _relink() -> None:
+    attempt = 0
+    while unlinked:
+        await asyncio.sleep(RELINK_SECONDS[min(attempt, len(RELINK_SECONDS) - 1)])
+        attempt += 1
+        # a pass that is recreating engines would only be refused again
+        async with _applying:
+            try:
+                await _link(Docker(), await current_runtime())
+            except Exception as exc:
+                log.warning("prowlarr: its grab clients could not be registered again: %s",
+                            _said(exc))
+
+
+def _relinked(task: asyncio.Task) -> None:
+    if not task.cancelled() and task.exception() is not None:
+        log.error("registering the grab clients again stopped", exc_info=task.exception())
 
 
 async def _settled(docker: Docker, engine: Engine, runtime: RuntimeConfig) -> bool:

@@ -9,13 +9,18 @@ app's downloads in their own subtree of the landing zone. OPUS reads that root
 from the running instance rather than assuming it, so the landing mapping holds
 whatever the instance is configured with."""
 
+import asyncio
 import base64
 import hashlib
 import re
 from urllib.parse import parse_qs, urlparse
 
+import httpx
+
 from opus.engines import release_link
 from opus.engines.base import (
+    ContentFile,
+    Contents,
     EngineError,
     EngineHealth,
     Grabber,
@@ -23,12 +28,14 @@ from opus.engines.base import (
     unseen,
 )
 from opus.engines.service import ServiceEngine
+from opus.redaction import redacted
 
 # The states in which the files are whole and where they will stay. A torrent
 # at 100% can still be moving to its save path or being re-checked, and a
 # consumer that takes the folder then takes it mid-move.
 _COMPLETE = {"uploading", "stalledUP", "pausedUP", "stoppedUP", "queuedUP", "forcedUP"}
 _FAILED = {"error", "missingFiles"}
+_NO_METADATA = {"metaDL", "forcedMetaDL"}
 
 
 def _bdecode(data: bytes, i: int = 0):
@@ -66,19 +73,74 @@ def _bencode(value) -> bytes:
     raise TypeError(f"cannot bencode {type(value)}")
 
 
-def _infohash(content: bytes) -> str:
-    """The id a .torrent will be tracked by, computed from its info dictionary.
-    What an indexer serves is not always a torrent — a login page, an error, a
-    truncated body — and that is the indexer failing, not OPUS. Its address is
-    not repeated: the indexer's key rides in it."""
+def _info(content: bytes) -> dict:
+    """A .torrent's info dictionary. What an indexer serves is not always a
+    torrent — a login page, an error, a truncated body — and that is the indexer
+    failing, not OPUS. Its address is not repeated: the indexer's key rides in it."""
     try:
         meta, _ = _bdecode(content)
-    except (IndexError, ValueError) as exc:
+    except (IndexError, ValueError, RecursionError) as exc:
         raise EngineError(f"qbittorrent: the indexer served something that is not a "
                           f"torrent: {exc}") from exc
-    if not isinstance(meta, dict) or b"info" not in meta:
+    if not isinstance(meta, dict) or not isinstance(meta.get(b"info"), dict):
         raise EngineError("qbittorrent: the indexer served something that is not a torrent")
-    return hashlib.sha1(_bencode(meta[b"info"])).hexdigest()
+    return meta[b"info"]
+
+
+def _infohash(content: bytes) -> str:
+    """The id a .torrent will be tracked by, computed from its info dictionary."""
+    return hashlib.sha1(_bencode(_info(content))).hexdigest()
+
+
+def _text(info: dict, key: bytes) -> str:
+    # the .utf-8 twin is the one that is sure of its encoding
+    raw = info.get(key + b".utf-8", info.get(key, b""))
+    return raw.decode("utf-8", "replace") if isinstance(raw, bytes) else ""
+
+
+def _path(parts) -> str:
+    return "/".join(p.decode("utf-8", "replace") for p in parts if isinstance(p, bytes))
+
+
+def _tree(node: dict, above: list[bytes]) -> list[ContentFile]:
+    """A v2 torrent's file tree: each file is a path of dictionaries ending in
+    one keyed by the empty name, which holds its length."""
+    files = []
+    for name, child in node.items():
+        if not isinstance(child, dict):
+            continue
+        if name == b"":
+            files.append(ContentFile(name=_path(above), size=int(child.get(b"length", 0))))
+        else:
+            files.extend(_tree(child, [*above, name]))
+    return files
+
+
+def _torrent_files(content: bytes) -> list[ContentFile]:
+    """The files a .torrent declares, named as qBittorrent names them once it
+    holds them: a single file by its own name, the files of a folder under it.
+
+    Padding files a hybrid torrent carries to align pieces are not content and
+    qBittorrent does not show them either."""
+    info = _info(content)
+    root = _text(info, b"name")
+    listed = info.get(b"files")
+    if isinstance(listed, list):
+        files = []
+        for entry in listed:
+            if not isinstance(entry, dict) or b"p" in entry.get(b"attr", b""):
+                continue
+            path = _path(entry.get(b"path.utf-8", entry.get(b"path", [])))
+            files.append(ContentFile(name=f"{root}/{path}" if root else path,
+                                     size=int(entry.get(b"length", 0))))
+        return files
+    tree = info.get(b"file tree")
+    if isinstance(tree, dict):
+        files = _tree(tree, [])
+        if len(files) == 1 and files[0].name == root:
+            return files
+        return [ContentFile(name=f"{root}/{f.name}", size=f.size) for f in files]
+    return [ContentFile(name=root, size=int(info.get(b"length", 0)))]
 
 
 def _magnet_hash(magnet: str) -> str | None:
@@ -88,6 +150,13 @@ def _magnet_hash(magnet: str) -> str | None:
             ident = match.group(1)
             return (ident if len(ident) == 40 else base64.b32decode(ident.upper()).hex()).lower()
     return None
+
+
+# A .torrent is a few hundred kilobytes; one of a large season with small
+# pieces can reach several megabytes, and anything past that is not a torrent.
+_TORRENT_MAX_BYTES = 16 * 1024 * 1024
+_TORRENT_TIMEOUT = httpx.Timeout(connect=5, read=15, write=10, pool=5)
+_TORRENT_BUDGET_SECONDS = 30
 
 
 class QbittorrentEngine(ServiceEngine, Grabber):
@@ -135,6 +204,36 @@ class QbittorrentEngine(ServiceEngine, Grabber):
             await self._login(client)
             root = await self._save_root(client)
             await self._ensure_category(client, namespace, f"{root}/{namespace}")
+
+    async def inspect(self, grab_ref: dict) -> Contents:
+        """Read the .torrent the release points at and report the files it
+        declares, fetched the way a grab fetches it. A magnet holds no file list
+        until the swarm sends it, so it is said that nothing can be seen yet —
+        the job's status carries the list once qBittorrent has it."""
+        link = grab_ref.get("magnet") or grab_ref.get("torrent_url")
+        if not link:
+            return Contents(available=False, detail="the release carries no torrent link")
+        if link.startswith("magnet:"):
+            return Contents(available=False, detail="a magnet carries no file list until "
+                                                    "its metadata arrives from the swarm")
+        try:
+            found = await asyncio.wait_for(
+                release_link.fetch(link, self.config.indexer_proxy, timeout=_TORRENT_TIMEOUT,
+                                   limit=_TORRENT_MAX_BYTES),
+                _TORRENT_BUDGET_SECONDS)
+        except Exception as exc:
+            # not being able to look is not the same as looking and seeing nothing
+            return Contents(available=False,
+                            detail=redacted(f"the torrent could not be read: "
+                                            f"{str(exc) or type(exc).__name__}"))
+        if isinstance(found, str):
+            return Contents(available=False, detail="the link leads to a magnet, which carries "
+                                                    "no file list until its metadata arrives")
+        try:
+            files = _torrent_files(found)
+        except EngineError as exc:
+            return Contents(available=False, detail=str(exc))
+        return Contents(available=True, files=files, detail=f"{len(files)} files declared")
 
     async def grab(self, grab_ref: dict, namespace: str) -> dict:
         title = grab_ref.get("title", "")
@@ -194,17 +293,26 @@ class QbittorrentEngine(ServiceEngine, Grabber):
         torrents = resp.json()
         return torrents[0] if torrents else None
 
+    async def _files(self, client, infohash: str) -> list[ContentFile]:
+        resp = await client.get("/api/v2/torrents/files", params={"hash": infohash})
+        resp.raise_for_status()
+        return [ContentFile(name=f.get("name", ""), size=int(f.get("size") or 0))
+                for f in resp.json() if isinstance(f, dict) and f.get("name")]
+
     async def status(self, job_ref: dict) -> JobStatus:
         async with self.http(15) as client:
             await self._login(client)
             torrent = await self._torrent(client, job_ref["hash"])
-        if torrent is None:
-            return unseen("not in qBittorrent")
-        state = torrent.get("state", "")
+            if torrent is None:
+                return unseen("not in qBittorrent")
+            state = torrent.get("state", "")
+            if state in _FAILED:
+                return JobStatus(state="failed", detail=f"qBittorrent state: {state}")
+            # a magnet still fetching its metadata has no files to list yet
+            files = [] if state in _NO_METADATA else await self._files(client, job_ref["hash"])
         if state in _COMPLETE:
-            return JobStatus(state="complete", progress=1.0, detail=torrent.get("name", ""))
-        if state in _FAILED:
-            return JobStatus(state="failed", detail=f"qBittorrent state: {state}")
+            return JobStatus(state="complete", progress=1.0, detail=torrent.get("name", ""),
+                             files=files)
         eta = torrent.get("eta")
         return JobStatus(
             state="downloading", progress=float(torrent.get("progress", 0)),
@@ -212,6 +320,7 @@ class QbittorrentEngine(ServiceEngine, Grabber):
             # qBittorrent parks an unknown ETA at 8640000 (100 days)
             eta_seconds=eta if isinstance(eta, int) and eta < 8640000 else None,
             detail=f"{state} — {torrent.get('num_seeds', 0)} seeds",
+            files=files,
         )
 
     async def completed_path(self, job_ref: dict) -> str:

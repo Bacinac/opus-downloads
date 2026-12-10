@@ -646,3 +646,94 @@ async def test_a_replaced_tunnel_rebuilds_its_engine_without_asking_after_a_solv
     await provision.bring_up(Docker(), SLSKD, RuntimeConfig({}), True)
     assert "opus_solver_slskd" not in asked
     assert ensured == ["opus_vpn_slskd", "opus_slskd"]
+
+
+LINKED = RuntimeConfig({
+    "prowlarr_mode": "bundled", "prowlarr_use_vpn": "false", "prowlarr_bundled_api_key": "k",
+    "sabnzbd_mode": "bundled", "sabnzbd_use_vpn": "false", "sabnzbd_bundled_api_key": "s",
+    "sabnzbd_usenet_password": "u",
+    "qbittorrent_mode": "bundled", "qbittorrent_use_vpn": "false",
+    "qbittorrent_bundled_user": "opus", "qbittorrent_bundled_password": "p",
+})
+
+
+async def test_a_client_prowlarr_cannot_reach_yet_does_not_keep_the_other_out(monkeypatch):
+    saved = []
+
+    def handler(request):
+        path = request.url.path
+        if path.endswith("/downloadclient/schema"):
+            return httpx.Response(200, json=[
+                {"implementation": "Sabnzbd", "fields": [{"name": "host"}]},
+                {"implementation": "QBittorrent", "fields": [{"name": "host"}]}])
+        if path.endswith("/downloadclient") and request.method == "GET":
+            return httpx.Response(200, json=[])
+        body = json.loads(request.content)
+        saved.append(body["name"])
+        if body["name"] == "qbittorrent":
+            return httpx.Response(400, json=[{"errorMessage": "Unable to connect to qBittorrent"}])
+        return httpx.Response(201, json=body)
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient",
+                        lambda *a, **kw: real(*a, **{**kw, "transport": httpx.MockTransport(handler)}))
+
+    async def running(docker, name):
+        return {"running": True}
+    monkeypatch.setattr(prowlarr, "state", running)
+    outcome = await prowlarr.link_clients(None, LINKED)
+    assert sorted(saved) == ["qbittorrent", "sabnzbd"]
+    assert outcome["sabnzbd"] is None
+    assert "Unable to connect to qBittorrent" in outcome["qbittorrent"]
+
+
+async def test_a_prowlarr_that_does_not_answer_leaves_every_client_unlinked(monkeypatch):
+    def handler(request):
+        raise httpx.ConnectError("")
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient",
+                        lambda *a, **kw: real(*a, **{**kw, "transport": httpx.MockTransport(handler)}))
+
+    async def running(docker, name):
+        return {"running": True}
+    monkeypatch.setattr(prowlarr, "state", running)
+    outcome = await prowlarr.link_clients(None, LINKED)
+    assert set(outcome) == {"sabnzbd", "qbittorrent"}
+    assert all("ConnectError" in why for why in outcome.values())
+
+
+async def test_a_refused_link_is_said_on_the_clients_card_and_tried_again(monkeypatch):
+    answers = [{"sabnzbd": None, "qbittorrent": "prowlarr rejected the qbittorrent client: "
+                                                 "Unable to connect to qBittorrent"},
+               {"sabnzbd": None, "qbittorrent": None}]
+
+    async def link_clients(docker, runtime):
+        return answers.pop(0)
+
+    async def runtime():
+        return RuntimeConfig({})
+
+    async def present(docker, name):
+        return {"present": True, "running": True}
+    monkeypatch.setattr(provision.prowlarr, "link_clients", link_clients)
+    monkeypatch.setattr(provision, "current_runtime", runtime)
+    monkeypatch.setattr(provision, "Docker", lambda: None)
+    monkeypatch.setattr(provision, "state", present)
+    monkeypatch.setattr(provision, "RELINK_SECONDS", (0,))
+
+    assert await provision._link(None, RuntimeConfig({})) == ["sabnzbd"]
+    card = await provision.describe(None, QBITTORRENT, False)
+    assert "Unable to connect" in card["error"]
+    assert "qbittorrent" not in provision.failures
+
+    await asyncio.wait_for(provision._relinking, 1)
+    assert provision.unlinked == {} and answers == []
+    assert "error" not in await provision.describe(None, QBITTORRENT, False)
+
+
+async def test_a_stopped_prowlarr_holds_no_refusal_against_a_client(monkeypatch):
+    async def link_clients(docker, runtime):
+        return {}
+    monkeypatch.setattr(provision.prowlarr, "link_clients", link_clients)
+    provision.unlinked["qbittorrent"] = "prowlarr rejected the qbittorrent client"
+    assert await provision._link(None, RuntimeConfig({})) == []
+    assert provision.unlinked == {}

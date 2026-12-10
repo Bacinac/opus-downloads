@@ -157,7 +157,7 @@ def _client_overrides(engine, use_vpn: bool, folders: list[str]) -> dict:
     return over
 
 
-async def link_clients(docker: Docker, runtime: RuntimeConfig) -> list[str]:
+async def link_clients(docker: Docker, runtime: RuntimeConfig) -> dict[str, str | None]:
     """Register OPUS's grab clients with its Prowlarr, so it hands a release
     straight to the client that fetches it with nobody typing two addresses and
     two keys.
@@ -168,15 +168,23 @@ async def link_clients(docker: Docker, runtime: RuntimeConfig) -> list[str]:
 
     Only engines OPUS runs and can call are registered, and only into a
     Prowlarr it runs that is up: an adopted one's client list is its owner's,
-    and a stopped one is told when it next starts."""
+    and a stopped one is told when it next starts.
+
+    Answers each client that should be registered: None once Prowlarr took it,
+    or why it did not. Prowlarr tests a client before it saves it, so one that
+    is still coming up is refused while the others are taken all the same."""
     engines = build_engines(runtime)
     prowlarr = next(e for e in engines if e.name == "prowlarr")
     if prowlarr.mode is not EngineMode.BUNDLED or not prowlarr.enabled:
-        return []
+        return {}
     if not (await state(docker, container_name(prowlarr.name)))["running"]:
-        return []
+        return {}
+    clients = [e for e in engines if e.name in _CLIENT_IMPLEMENTATIONS
+               and e.mode is EngineMode.BUNDLED and e.enabled]
+    if not clients:
+        return {}
     folders = content_folders(runtime)
-    linked = []
+    outcome: dict[str, str | None] = {}
     try:
         async with httpx.AsyncClient(base_url=prowlarr.config.url, timeout=30,
                                      headers={"X-Api-Key": prowlarr.secret("api_key")}) as client:
@@ -186,11 +194,8 @@ async def link_clients(docker: Docker, runtime: RuntimeConfig) -> list[str]:
             resp = await client.get("/api/v1/downloadclient")
             resp.raise_for_status()
             existing = {c["name"]: c for c in resp.json()}
-            for engine in engines:
-                entry = _CLIENT_IMPLEMENTATIONS.get(engine.name)
-                if entry is None or engine.mode is not EngineMode.BUNDLED or not engine.enabled:
-                    continue
-                implementation, protocol = entry
+            for engine in clients:
+                implementation, protocol = _CLIENT_IMPLEMENTATIONS[engine.name]
                 body = dict(schemas[implementation])
                 over = _client_overrides(engine, engine.config.use_vpn, folders)
                 body["fields"] = [
@@ -204,10 +209,11 @@ async def link_clients(docker: Docker, runtime: RuntimeConfig) -> list[str]:
                 else:
                     body["id"] = current["id"]
                     resp = await client.put(f"/api/v1/downloadclient/{current['id']}", json=body)
-                if resp.status_code >= 400:
-                    raise ContainerError(
-                        f"prowlarr rejected the {engine.name} client: {_refusal(resp)}")
-                linked.append(engine.name)
+                outcome[engine.name] = (
+                    f"prowlarr rejected the {engine.name} client: {_refusal(resp)}"
+                    if resp.status_code >= 400 else None)
     except httpx.HTTPError as exc:
-        raise ContainerError(f"prowlarr could not be told about the grab clients: {exc}") from exc
-    return linked
+        said = (f"prowlarr could not be told about the grab clients: "
+                f"{str(exc) or type(exc).__name__}")
+        return {e.name: outcome.get(e.name, said) for e in clients}
+    return outcome

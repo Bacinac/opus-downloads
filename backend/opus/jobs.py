@@ -290,6 +290,7 @@ async def refresh(runtime: RuntimeConfig, job_id: str, app: str | None = None) -
         "speed_bps": status.speed_bps,
         "eta_seconds": status.eta_seconds,
         "detail": job.error if job.state is JobState.FAILED else redacted(status.detail),
+        "files": [{"name": f.name, "size": f.size} for f in status.files],
     }
 
 
@@ -356,6 +357,9 @@ def to_dict(job: Job, live: dict | None = None) -> dict:
         "eta_seconds": (live or {}).get("eta_seconds"),
         "detail": (live or {}).get("detail", ""),
         "landing_path": job.landing_path,
+        # what the engine says the download holds, as of this answer; empty
+        # until it knows, and from engines that never say
+        "files": (live or {}).get("files", []),
         "error": job.error,
         # A row may remain queued while an engine has stopped answering. This
         # timestamp is deliberately the last verified engine observation, not
