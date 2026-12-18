@@ -10,8 +10,8 @@ import httpx
 import pytest
 
 from opus.config import settings
-from opus.engines import qbittorrent, sabnzbd, slskd
-from opus.engines.base import EngineConfig, EngineError
+from opus.engines import qbittorrent, release_link, sabnzbd, slskd, watch
+from opus.engines.base import EngineConfig, EngineError, EngineMode, ReleaseUnreachable
 from opus.engines.catalog import SPEC_BY_NAME
 
 
@@ -607,8 +607,139 @@ async def test_an_nzb_the_tunnel_cannot_fetch_fails_the_grab_without_its_key(wir
     eng, _, added = sab_taking_files(wire, lambda request: httpx.Response(
         502 if request.url.host == "usenet.example"
         else 301, headers={"location": "https://usenet.example/api?t=get&apikey=hunter2"}))
-    with pytest.raises(EngineError, match="could not be read") as refused:
+    with pytest.raises(ReleaseUnreachable, match="could not be read") as refused:
         await eng.grab({"engine": "sabnzbd", "title": "Album",
                         "nzb_url": f"{SEARCHER}/4/download?link=b&apikey=hunter2"}, "music")
     assert "hunter2" not in str(refused.value)
     assert not added
+
+
+async def test_a_connection_the_tunnel_garbles_is_tried_again(wire, monkeypatch):
+    monkeypatch.setattr(release_link, "_CONNECT_PAUSES", (0, 0))
+    tries = []
+
+    def indexer(request):
+        if request.url.host == "usenet.example":
+            tries.append(request)
+            if len(tries) < 3:
+                raise httpx.ConnectError("[SSL: WRONG_VERSION_NUMBER] wrong version number")
+        return searcher_redirecting_to("https://usenet.example/api?t=get", NZB)(request)
+    eng, _, added = sab_taking_files(wire, indexer)
+    await eng.grab({"engine": "sabnzbd", "title": "Album",
+                    "nzb_url": f"{SEARCHER}/4/download?link=b"}, "music")
+    assert len(tries) == 3 and NZB in added[0].content
+
+
+async def test_a_connection_that_never_opens_fails_the_release_after_three_tries(wire, monkeypatch):
+    monkeypatch.setattr(release_link, "_CONNECT_PAUSES", (0, 0))
+    tries = []
+
+    def indexer(request):
+        if request.url.host == "usenet.example":
+            tries.append(request)
+            raise httpx.ConnectError("[SSL: WRONG_VERSION_NUMBER] wrong version number")
+        return searcher_redirecting_to("https://usenet.example/api?t=get", NZB)(request)
+    eng, _, added = sab_taking_files(wire, indexer)
+    with pytest.raises(ReleaseUnreachable, match="WRONG_VERSION_NUMBER"):
+        await eng.grab({"engine": "sabnzbd", "title": "Album",
+                        "nzb_url": f"{SEARCHER}/4/download?link=b"}, "music")
+    assert len(tries) == 3 and not added
+
+
+async def test_a_torrent_the_indexer_will_not_serve_fails_the_release(route):
+    eng, added = qbt_adding(route, lambda r: httpx.Response(500))
+    with pytest.raises(ReleaseUnreachable, match="could not be read"):
+        await eng.grab({"engine": "qbittorrent", "title": "t",
+                        "torrent_url": "http://prowlarr/9/download?apikey=hunter2"}, "video")
+    assert not added
+
+
+def qbt_connected(route, transfer, dht=True):
+    def handler(request):
+        if request.url.path == "/api/v2/auth/login":
+            return httpx.Response(204)
+        if request.url.path == "/api/v2/transfer/info":
+            return httpx.Response(200, json=transfer)
+        if request.url.path == "/api/v2/app/preferences":
+            return httpx.Response(200, json={"dht": dht})
+        if request.url.path == "/api/v2/app/version":
+            return httpx.Response(200, text="v5.3.1")
+        return httpx.Response(404)
+    route(handler)
+    return engine(qbittorrent.QbittorrentEngine, "qbittorrent", "http://qbt:8090",
+                  f"{settings.landing_root}/torrent")
+
+
+@pytest.mark.parametrize("transfer, dht, cut", [
+    ({"connection_status": "firewalled", "dht_nodes": 0}, True, "no DHT node (firewalled)"),
+    ({"connection_status": "disconnected", "dht_nodes": 0}, True, "no connection"),
+    ({"connection_status": "firewalled", "dht_nodes": 107}, True, None),
+    ({"connection_status": "connected", "dht_nodes": 0}, False, None),
+])
+async def test_qbittorrent_that_reaches_no_peer_is_cut_off(route, transfer, dht, cut):
+    eng = qbt_connected(route, transfer, dht)
+    reason = await eng.cut_off()
+    assert (reason is None) if cut is None else (cut in reason)
+    health = await eng.health()
+    assert health.ok is (cut is None)
+
+
+class Stuck:
+    def __init__(self, name="qbittorrent", mode="bundled"):
+        self.name, self.spec, self.enabled = name, SPEC_BY_NAME[name], True
+        self.mode = EngineMode(mode)
+        self.reason = "qBittorrent reaches no DHT node (firewalled)"
+
+    async def cut_off(self):
+        return self.reason
+
+
+@pytest.fixture
+def watched(monkeypatch):
+    clock, restarts, stuck = [0.0], [], Stuck()
+
+    async def runtime():
+        return None
+
+    async def restart(spec):
+        restarts.append(spec.name)
+    monkeypatch.setattr(watch, "current_runtime", runtime)
+    monkeypatch.setattr(watch, "build_engines", lambda runtime: [stuck, Stuck("sabnzbd", "external")])
+    monkeypatch.setattr(watch.provision, "restart", restart)
+    monkeypatch.setattr(watch.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(watch, "_cut_since", {})
+    monkeypatch.setattr(watch, "_restarted", set())
+    monkeypatch.setattr(watch, "_given_up", set())
+    return clock, restarts, stuck
+
+
+async def test_an_engine_cut_off_past_the_grace_is_restarted_once(watched, caplog):
+    clock, restarts, stuck = watched
+    await watch.sweep()
+    clock[0] = watch._GRACE_SECONDS - 1
+    await watch.sweep()
+    assert restarts == []
+    clock[0] = watch._GRACE_SECONDS
+    await watch.sweep()
+    assert restarts == ["qbittorrent"]
+    clock[0] += watch._GRACE_SECONDS
+    await watch.sweep()
+    clock[0] += watch._GRACE_SECONDS
+    await watch.sweep()
+    assert restarts == ["qbittorrent"]
+    assert sum("still cut off" in r.message for r in caplog.records) == 1
+
+
+async def test_an_engine_that_comes_back_is_watched_afresh(watched):
+    clock, restarts, stuck = watched
+    await watch.sweep()
+    clock[0] = watch._GRACE_SECONDS
+    await watch.sweep()
+    stuck.reason = None
+    await watch.sweep()
+    stuck.reason = "qBittorrent has no connection"
+    clock[0] += 1
+    await watch.sweep()
+    clock[0] += watch._GRACE_SECONDS
+    await watch.sweep()
+    assert restarts == ["qbittorrent", "qbittorrent"]

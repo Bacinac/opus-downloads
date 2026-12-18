@@ -8,18 +8,28 @@ from fastapi.routing import APIRoute
 from opus import jobs
 from opus.config import settings
 from opus.containers import ContainerError
-from opus.engines.base import Engine, EngineError, EngineHealth, EngineMode, Release
+from opus.engines.base import (
+    Engine,
+    EngineError,
+    EngineHealth,
+    EngineMode,
+    Release,
+    ReleaseUnreachable,
+)
 from opus.engines.catalog import ui_base_path
 from opus.engines.registry import EngineRefused, UnknownEngine
 from opus.redaction import redacted
 
 # Most specific first. An engine that fails, or answers with nonsense, is a bad
-# gateway; a job asked for something its state does not allow is a conflict.
+# gateway; a job asked for something its state does not allow is a conflict. A
+# release whose file could not be fetched is a failed dependency, so the
+# consumer can tell it from an engine that is down and move to the next release.
 _ANSWERS: tuple[tuple[type[Exception], int], ...] = (
     (jobs.JobNotFound, 404),
     (EngineRefused, 400),
     (UnknownEngine, 400),
     (jobs.JobError, 409),
+    (ReleaseUnreachable, 424),
     (EngineError, 502),
     (ContainerError, 502),
     (httpx.HTTPError, 502),

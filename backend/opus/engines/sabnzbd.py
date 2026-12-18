@@ -23,6 +23,7 @@ from opus.engines.base import (
     EngineHealth,
     Grabber,
     JobStatus,
+    ReleaseUnreachable,
     unseen,
 )
 from opus.engines.service import ServiceEngine
@@ -198,8 +199,9 @@ class SabnzbdEngine(ServiceEngine, Grabber):
         try:
             nzb = await self._nzb(url)
         except (httpx.HTTPError, EngineError, TimeoutError) as exc:
-            raise EngineError(
-                redacted(f"{self.name}: the NZB at {url} could not be read: {exc}")) from exc
+            raise ReleaseUnreachable(
+                f"{self.name}: the NZB at {url} could not be read: "
+                f"{str(exc) or type(exc).__name__}") from exc
         async with self.http(60) as client:
             await self._ensure_category(client, namespace)
             data = await self._call(

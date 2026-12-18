@@ -10,7 +10,7 @@ from opus import db
 from opus.config import settings
 from opus.db import SessionLocal
 from opus.engines import sabnzbd
-from opus.engines.base import ContentFile, JobStatus
+from opus.engines.base import ContentFile, JobStatus, ReleaseUnreachable
 from opus.models import Job, JobState
 from opus.settings_store import store_credentials
 
@@ -347,3 +347,9 @@ async def test_a_hand_grab_nobody_follows_is_asked_when_hand_grabs_are_listed(ap
     listed = (await api.get("/api/jobs/unclaimed")).json()
     assert [(j["id"], j["state"], j["landing_path"]) for j in listed] == [
         (job, "complete", "/landing/usenet/manual/A - B")]
+
+
+async def test_a_release_whose_file_cannot_be_fetched_is_a_failed_dependency(api, monkeypatch):
+    grabbing(monkeypatch, raises=ReleaseUnreachable("sabnzbd: the NZB at http://indexer/x?apikey=hunter2 could not be read"))
+    resp = await api.post("/api/grab", json=GRAB)
+    assert resp.status_code == 424 and "hunter2" not in resp.text

@@ -257,6 +257,12 @@ def _lock(name: str) -> asyncio.Lock:
     return _locks.setdefault(name, asyncio.Lock())
 
 
+async def restart(spec: EngineSpec) -> None:
+    """Restart the engine's own container, leaving its tunnel be."""
+    async with _lock(spec.name):
+        await Docker().restart(container_name(spec.name))
+
+
 async def start(name: str, previous: dict[str, str] | None = None) -> dict:
     """Start means "make it work": the container comes up and OPUS then learns
     or sets whatever it needs to call the engine, so a started engine is a

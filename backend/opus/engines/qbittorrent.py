@@ -25,6 +25,7 @@ from opus.engines.base import (
     EngineHealth,
     Grabber,
     JobStatus,
+    ReleaseUnreachable,
     unseen,
 )
 from opus.engines.service import ServiceEngine
@@ -177,7 +178,27 @@ class QbittorrentEngine(ServiceEngine, Grabber):
             await self._login(client)
             resp = await client.get("/api/v2/app/version")
             resp.raise_for_status()
+        reason = await self.cut_off()
+        if reason:
+            return EngineHealth(False, reason)
         return EngineHealth(True, f"qBittorrent {resp.text.strip()}")
+
+    async def cut_off(self) -> str | None:
+        """After its tunnel reconnects, qBittorrent keeps answering its API but
+        reaches no peer again: DHT stays at zero nodes and every magnet waits
+        for its metadata for ever. A restart of qBittorrent alone mends it."""
+        async with self.http(15) as client:
+            await self._login(client)
+            info = await client.get("/api/v2/transfer/info")
+            info.raise_for_status()
+            prefs = await client.get("/api/v2/app/preferences")
+            prefs.raise_for_status()
+        connection = info.json().get("connection_status", "")
+        if connection == "disconnected":
+            return "qBittorrent has no connection"
+        if prefs.json().get("dht") and not info.json().get("dht_nodes"):
+            return f"qBittorrent reaches no DHT node ({connection})"
+        return None
 
     async def _save_root(self, client) -> str:
         resp = await client.get("/api/v2/app/preferences")
@@ -238,8 +259,13 @@ class QbittorrentEngine(ServiceEngine, Grabber):
     async def grab(self, grab_ref: dict, namespace: str) -> dict:
         title = grab_ref.get("title", "")
         link = grab_ref.get("magnet") or grab_ref["torrent_url"]
-        found = (link if link.startswith("magnet:")
-                 else await release_link.fetch(link, self.config.indexer_proxy, timeout=60))
+        try:
+            found = (link if link.startswith("magnet:")
+                     else await release_link.fetch(link, self.config.indexer_proxy, timeout=60))
+        except (httpx.HTTPError, EngineError) as exc:
+            raise ReleaseUnreachable(
+                f"{self.name}: the torrent could not be read: "
+                f"{str(exc) or type(exc).__name__}") from exc
         if isinstance(found, str):
             infohash = _magnet_hash(found)
             if not infohash:

@@ -7,6 +7,7 @@ sends on to the indexer's own address. That hop reaches the indexer from
 whoever follows it, so with the searcher in a tunnel it is followed through the
 tunnel's proxy, never from this host's own address."""
 
+import asyncio
 from contextlib import nullcontext
 from urllib.parse import urljoin, urlparse
 
@@ -15,6 +16,11 @@ import httpx
 from opus.engines.base import EngineError
 
 _HOPS = 5
+# The tunnel's proxy now and then answers a CONNECT with something that is not
+# the indexer's TLS (SSL: WRONG_VERSION_NUMBER); the next attempt goes through.
+# Only a connection that never opened is tried again: a read that timed out has
+# already spent its budget.
+_CONNECT_PAUSES = (1.0, 3.0)
 
 
 async def fetch(link: str, proxy: str, *, timeout: httpx.Timeout | float,
@@ -23,6 +29,16 @@ async def fetch(link: str, proxy: str, *, timeout: httpx.Timeout | float,
     searcher answering at its own address — is made directly; any other goes
     through `proxy` when there is one. A proxy that does not answer fails the
     fetch rather than sending it out the other way."""
+    for pause in _CONNECT_PAUSES:
+        try:
+            return await _fetch(link, proxy, timeout=timeout, limit=limit)
+        except (httpx.ConnectError, httpx.ProxyError):
+            await asyncio.sleep(pause)
+    return await _fetch(link, proxy, timeout=timeout, limit=limit)
+
+
+async def _fetch(link: str, proxy: str, *, timeout: httpx.Timeout | float,
+                 limit: int | None) -> str | bytes:
     inside = urlparse(proxy).hostname if proxy else None
     async with httpx.AsyncClient(timeout=timeout) as direct:
         async with (httpx.AsyncClient(timeout=timeout, proxy=proxy) if proxy

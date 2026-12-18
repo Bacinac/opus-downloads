@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 
 import opus_auth
@@ -10,6 +11,7 @@ from opus import auth, logs, provision, runner
 from opus.api.routes import router
 from opus.config import settings
 from opus.engines.base import EngineMode
+from opus.engines import watch
 from opus.engines.registry import build_engines
 from opus.settings_store import current_runtime
 
@@ -27,7 +29,9 @@ async def lifespan(app: FastAPI):
     # say so before answering anything about it
     await runner.recover()
     provision.reconcile()
+    watcher = asyncio.create_task(watch.watch())
     yield
+    watcher.cancel()
 
 
 class _Downloads(FastAPI):

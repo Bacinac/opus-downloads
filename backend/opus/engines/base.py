@@ -27,6 +27,12 @@ class EngineError(Exception):
         super().__init__(redacted(message))
 
 
+class ReleaseUnreachable(EngineError):
+    """The file a release points at could not be fetched. The release is what
+    failed, not the engine: the consumer passes over this one and keeps asking
+    the same engine for the next."""
+
+
 class EngineMode(enum.StrEnum):
     BUNDLED = "bundled"        # OPUS runs the engine as a managed sidecar
     EXTERNAL = "external"      # point at an existing instance (url + key)
@@ -258,6 +264,12 @@ class Engine(abc.ABC):
     @abc.abstractmethod
     async def probe(self) -> EngineHealth:
         """Live reachability + auth check against the running engine."""
+
+    async def cut_off(self) -> str | None:
+        """Why the engine answers but cannot reach the world it fetches from,
+        or None. A bundled engine that stays cut off is restarted by
+        `opus.engines.watch`."""
+        return None
 
     async def inspect(self, grab_ref: dict) -> Contents:
         """Look inside a release before committing to it.
