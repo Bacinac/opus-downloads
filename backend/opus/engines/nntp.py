@@ -7,6 +7,10 @@ import asyncio
 import ssl
 
 SAMPLE = 40
+# Newshosting answers STAT one at a time, about a second each, pipelined or
+# not, so the sample is split over connections; with SABnzbd's own twenty
+# this stays well inside the provider's limit.
+CONNECTIONS = 8
 
 
 class NntpError(Exception):
@@ -22,8 +26,20 @@ def sample(message_ids: list[str], size: int = SAMPLE) -> list[str]:
 
 
 async def absent(host: str, port: int, use_ssl: bool, username: str, password: str,
-                 message_ids: list[str]) -> int:
+                 message_ids: list[str], connections: int = CONNECTIONS) -> int:
     """How many of `message_ids` the server says it does not have."""
+    parts = [message_ids[i::connections] for i in range(connections)]
+    tasks = [asyncio.create_task(_absent(host, port, use_ssl, username, password, part))
+             for part in parts if part]
+    try:
+        return sum(await asyncio.gather(*tasks))
+    finally:
+        for task in tasks:
+            task.cancel()
+
+
+async def _absent(host: str, port: int, use_ssl: bool, username: str, password: str,
+                  message_ids: list[str]) -> int:
     reader, writer = await asyncio.open_connection(
         host, port, ssl=ssl.create_default_context() if use_ssl else None)
 
@@ -48,7 +64,6 @@ async def absent(host: str, port: int, use_ssl: bool, username: str, password: s
                 said = await command(f"AUTHINFO PASS {password}")
             if not said.startswith("281"):
                 raise NntpError(f"the server refused the login: {said[:60]!r}")
-        # RFC 3977 lets STAT be pipelined: one round trip for the whole sample
         writer.write("".join(f"STAT <{mid.strip('<>')}>\r\n" for mid in message_ids).encode())
         await writer.drain()
         gone = 0
