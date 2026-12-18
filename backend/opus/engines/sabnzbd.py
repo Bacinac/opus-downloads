@@ -15,7 +15,7 @@ from xml.etree import ElementTree
 
 import httpx
 
-from opus.engines import release_link
+from opus.engines import nntp, release_link
 from opus.engines.base import (
     ContentFile,
     Contents,
@@ -63,6 +63,12 @@ def _local(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
 
 
+def _nzb_articles(body: bytes) -> list[str]:
+    """The message-id of every segment, in the order the NZB lists them."""
+    return [(seg.text or "").strip() for seg in ElementTree.fromstring(body).iter()
+            if _local(seg.tag) == "segment" and (seg.text or "").strip()]
+
+
 def _nzb_files(body: bytes) -> list[ContentFile]:
     """The files an NZB declares, with the byte count its segments add up to.
 
@@ -84,6 +90,7 @@ def _nzb_files(body: bytes) -> list[ContentFile]:
 
 
 _NZB_TIMEOUT = httpx.Timeout(connect=5, read=10, write=10, pool=5)
+_PROVIDER_BUDGET_SECONDS = 20
 
 
 def _eta_seconds(timeleft: str) -> int | None:
@@ -176,10 +183,32 @@ class SabnzbdEngine(ServiceEngine, Grabber):
                             detail=redacted(f"the NZB at {url} could not be read: {exc}"))
         try:
             files = _nzb_files(body)
+            articles = nntp.sample(_nzb_articles(body))
         except ElementTree.ParseError as exc:
             return Contents(available=False, detail=f"the NZB is not valid XML: {exc}")
-        return Contents(available=True, files=files,
-                        detail=f"{len(files)} files declared")
+        contents = Contents(available=True, files=files, detail=f"{len(files)} files declared")
+        await self._ask_provider(contents, articles)
+        return contents
+
+    async def _ask_provider(self, contents: Contents, articles: list[str]) -> None:
+        """Ask the usenet account SABnzbd downloads with which of the post's
+        articles it still has. Not being able to ask leaves the count at
+        nothing asked, which is not the same as nothing missing."""
+        host = self.creds.get(self.name, "usenet_host")
+        password = self.creds.get(self.name, "usenet_password")
+        if not (host and password and articles):
+            return
+        try:
+            gone = await asyncio.wait_for(nntp.absent(
+                host, int(self.creds.get(self.name, "usenet_port") or 563),
+                (self.creds.get(self.name, "usenet_ssl") or "true").lower() in ("true", "1"),
+                self.creds.get(self.name, "usenet_username") or "", password, articles),
+                _PROVIDER_BUDGET_SECONDS)
+        except (OSError, TimeoutError, nntp.NntpError) as exc:
+            contents.detail += f"; articles not checked: {str(exc) or type(exc).__name__}"
+            return
+        contents.articles_sampled, contents.articles_absent = len(articles), gone
+        contents.detail += f"; {gone} of {len(articles)} sampled articles gone from {host}"
 
     async def _nzb(self, url: str) -> bytes:
         found = await asyncio.wait_for(

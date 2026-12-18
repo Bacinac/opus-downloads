@@ -743,3 +743,48 @@ async def test_an_engine_that_comes_back_is_watched_afresh(watched):
     clock[0] += watch._GRACE_SECONDS
     await watch.sweep()
     assert restarts == ["qbittorrent", "qbittorrent"]
+
+
+SEGMENTED = (b'<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">'
+             b'<file subject="&quot;a.mkv&quot; yEnc (1/2)"><segments>'
+             b'<segment bytes="10" number="1">one@post</segment>'
+             b'<segment bytes="10" number="2">two@post</segment>'
+             b'</segments></file></nzb>')
+
+
+class Account(Creds):
+    def get(self, engine, key):
+        return {"usenet_host": "news.example", "usenet_port": "563", "usenet_ssl": "true",
+                "usenet_username": "u", "usenet_password": "pw"}.get(key, "k")
+
+
+def with_account():
+    return sabnzbd.SabnzbdEngine(SPEC_BY_NAME["sabnzbd"], EngineConfig(
+        name="sabnzbd", mode="bundled", enabled_flag=True, url="http://sab:8080",
+        landing_dir=settings.landing_root, indexer_proxy=TUNNEL), Account())
+
+
+async def test_a_post_the_provider_no_longer_holds_is_told_by_its_articles(wire, monkeypatch):
+    asked = []
+
+    async def absent(host, port, use_ssl, username, password, ids):
+        asked.append((host, ids))
+        return 1
+    monkeypatch.setattr(sabnzbd.nntp, "absent", absent)
+    wire(lambda request, proxy: searcher_redirecting_to("https://usenet.example/get", SEGMENTED)(request))
+    eng = with_account()
+    contents = await eng.inspect({"nzb_url": f"{SEARCHER}/4/download?link=b"})
+    assert asked == [("news.example", ["one@post", "two@post"])]
+    assert (contents.articles_sampled, contents.articles_absent) == (2, 1)
+    assert contents.available and "1 of 2 sampled articles gone" in contents.detail
+
+
+async def test_a_provider_that_cannot_be_asked_leaves_the_post_unjudged(wire, monkeypatch):
+    async def absent(*args):
+        raise ConnectionRefusedError("refused")
+    monkeypatch.setattr(sabnzbd.nntp, "absent", absent)
+    wire(lambda request, proxy: searcher_redirecting_to("https://usenet.example/get", SEGMENTED)(request))
+    eng = with_account()
+    contents = await eng.inspect({"nzb_url": f"{SEARCHER}/4/download?link=b"})
+    assert (contents.articles_sampled, contents.articles_absent) == (0, 0)
+    assert contents.available and "articles not checked" in contents.detail

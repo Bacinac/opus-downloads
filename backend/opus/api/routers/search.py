@@ -96,4 +96,6 @@ async def inspect(req: InspectRequest, runtime: RuntimeConfig = Depends(current_
         "available": contents.available,
         "detail": contents.detail,
         "files": [{"name": f.name, "size": f.size} for f in contents.files],
+        "articles_sampled": contents.articles_sampled,
+        "articles_absent": contents.articles_absent,
     }

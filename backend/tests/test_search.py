@@ -59,7 +59,7 @@ async def test_an_inspect_that_cannot_be_asked_is_refused(api, grab_ref, said):
 async def test_an_engine_that_cannot_look_inside_says_so(api):
     resp = await api.post("/api/inspect", json={"grab_ref": {"engine": "ytdlp", "url": "https://x"}})
     assert resp.json() == {"available": False, "detail": "ytdlp cannot inspect a release",
-                           "files": []}
+                           "files": [], "articles_sampled": 0, "articles_absent": 0}
 
 
 @pytest.mark.parametrize("protocol", ["usenet", "torrent"])

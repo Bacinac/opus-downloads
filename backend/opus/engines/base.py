@@ -116,6 +116,10 @@ class Contents:
     available: bool = False
     files: list["ContentFile"] = field(default_factory=list)
     detail: str = ""
+    # a usenet post's articles asked of the provider: how many, and how many
+    # it no longer has; nothing asked is 0 and 0
+    articles_sampled: int = 0
+    articles_absent: int = 0
 
 
 @dataclass
