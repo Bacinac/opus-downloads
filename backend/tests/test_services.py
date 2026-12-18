@@ -23,6 +23,13 @@ class Creds:
         return True
 
 
+@pytest.fixture(autouse=True)
+def no_remembered_manifests():
+    sabnzbd._MANIFESTS.clear()
+    yield
+    sabnzbd._MANIFESTS.clear()
+
+
 @pytest.fixture
 def route(monkeypatch):
     real = httpx.AsyncClient
@@ -788,3 +795,23 @@ async def test_a_provider_that_cannot_be_asked_leaves_the_post_unjudged(wire, mo
     contents = await eng.inspect({"nzb_url": f"{SEARCHER}/4/download?link=b"})
     assert (contents.articles_sampled, contents.articles_absent) == (0, 0)
     assert contents.available and "articles not checked" in contents.detail
+
+
+async def test_a_post_read_once_is_not_fetched_again_but_its_articles_are_asked_again(wire, monkeypatch):
+    fetched, asked = [], []
+
+    async def absent(host, port, use_ssl, username, password, ids):
+        asked.append(ids)
+        return 0
+    monkeypatch.setattr(sabnzbd.nntp, "absent", absent)
+
+    def handler(request, proxy):
+        fetched.append(str(request.url))
+        return searcher_redirecting_to("https://usenet.example/get", SEGMENTED)(request)
+    wire(handler)
+    eng = with_account()
+    for _ in range(2):
+        contents = await eng.inspect({"nzb_url": f"{SEARCHER}/4/download?link=b"})
+        assert contents.available and contents.articles_sampled == 2
+    assert len([u for u in fetched if "usenet.example" in u]) == 1
+    assert len(asked) == 2

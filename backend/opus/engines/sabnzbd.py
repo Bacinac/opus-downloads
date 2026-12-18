@@ -9,7 +9,9 @@ The category is created if missing — a grab into a category SABnzbd does not
 know would silently land in Default, i.e. in another app's folder."""
 
 import asyncio
+import logging
 import posixpath
+from collections import OrderedDict
 import re
 from xml.etree import ElementTree
 
@@ -91,6 +93,13 @@ def _nzb_files(body: bytes) -> list[ContentFile]:
 
 _NZB_TIMEOUT = httpx.Timeout(connect=5, read=10, write=10, pool=5)
 _PROVIDER_BUDGET_SECONDS = 20
+# An NZB never changes behind its link, and a consumer re-reads the same posts
+# on every search for an item: without this, one night of retries fetched
+# nearly two thousand NZBs from a single indexer.
+_MANIFESTS: OrderedDict[str, tuple[list[ContentFile], list[str]]] = OrderedDict()
+_MANIFESTS_KEPT = 2000
+
+log = logging.getLogger("opus.engines.sabnzbd")
 
 
 def _eta_seconds(timeleft: str) -> int | None:
@@ -174,18 +183,25 @@ class SabnzbdEngine(ServiceEngine, Grabber):
         url = grab_ref.get("nzb_url")
         if not url:
             return Contents(available=False, detail="the release carries no NZB url")
-        try:
-            body = await self._nzb(url)
-        except Exception as exc:
-            # not being able to look is not the same as looking and seeing
-            # nothing; the caller decides whether to grab blind
-            return Contents(available=False,
-                            detail=redacted(f"the NZB at {url} could not be read: {exc}"))
-        try:
-            files = _nzb_files(body)
-            articles = nntp.sample(_nzb_articles(body))
-        except ElementTree.ParseError as exc:
-            return Contents(available=False, detail=f"the NZB is not valid XML: {exc}")
+        if url in _MANIFESTS:
+            _MANIFESTS.move_to_end(url)
+            files, articles = _MANIFESTS[url]
+        else:
+            try:
+                body = await self._nzb(url)
+            except Exception as exc:
+                # not being able to look is not the same as looking and seeing
+                # nothing; the caller decides whether to grab blind
+                return Contents(available=False,
+                                detail=redacted(f"the NZB at {url} could not be read: {exc}"))
+            try:
+                files = _nzb_files(body)
+                articles = nntp.sample(_nzb_articles(body))
+            except ElementTree.ParseError as exc:
+                return Contents(available=False, detail=f"the NZB is not valid XML: {exc}")
+            _MANIFESTS[url] = files, articles
+            while len(_MANIFESTS) > _MANIFESTS_KEPT:
+                _MANIFESTS.popitem(last=False)
         contents = Contents(available=True, files=files, detail=f"{len(files)} files declared")
         await self._ask_provider(contents, articles)
         return contents
@@ -205,7 +221,9 @@ class SabnzbdEngine(ServiceEngine, Grabber):
                 self.creds.get(self.name, "usenet_username") or "", password, articles),
                 _PROVIDER_BUDGET_SECONDS)
         except (OSError, TimeoutError, nntp.NntpError) as exc:
-            contents.detail += f"; articles not checked: {str(exc) or type(exc).__name__}"
+            said = str(exc) or type(exc).__name__
+            log.warning("%s: could not ask %s for a post's articles: %s", self.name, host, said)
+            contents.detail += f"; articles not checked: {said}"
             return
         contents.articles_sampled, contents.articles_absent = len(articles), gone
         contents.detail += f"; {gone} of {len(articles)} sampled articles gone from {host}"
