@@ -3,9 +3,12 @@ searches (Prowlarr for usenet+torrent, slskd for soulseek, the streaming
 catalogs), normalizes the results into one Release shape and returns them.
 grab_ref on each release is stateless — it round-trips back to /grab, no
 server-side candidate cache. An engine failure is returned beside successful
-answers, so one outage does not pretend the others found nothing."""
+answers, so one outage does not pretend the others found nothing; a source an
+engine could not ask while its others answered (a Prowlarr indexer) is named in
+left_out, and the engine's answer still counts."""
 
 import asyncio
+import logging
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
@@ -16,6 +19,7 @@ from opus.engines.registry import EngineRefused, UnknownEngine, build_engine, bu
 from opus.settings_store import RuntimeConfig, current_runtime
 
 router = APIRouter(route_class=Answered)
+log = logging.getLogger(__name__)
 
 
 class SearchRequest(BaseModel):
@@ -57,20 +61,26 @@ async def search(req: SearchRequest, runtime: RuntimeConfig = Depends(current_ru
     )
     releases = []
     errors = []
+    left_out = []
     for engine, answer in zip(engines, answers):
         if not isinstance(answer, BaseException):
             releases.extend(release_to_dict(r) for r in answer)
+            left_out.extend({"engine": engine.name, "source": m.source, "detail": m.detail}
+                            for m in engine.left_out)
             continue
         # Cancellation belongs to the request that was cancelled. It must not
         # be reported as an engine outage while the caller has already gone.
         if isinstance(answer, asyncio.CancelledError):
             raise answer
+        # an error is said beside its engine's name, so its reason does not say it again
         if isinstance(answer, EngineError):
-            detail = str(answer)
+            detail = str(answer).removeprefix(f"{engine.name}: ")
+            log.warning("search %r: %s: %s", req.query, engine.name, detail)
         else:
             detail = str(EngineError(f"search failed: {answer}"))
+            log.warning("search %r: %s: %s", req.query, engine.name, detail, exc_info=answer)
         errors.append({"engine": engine.name, "detail": detail})
-    return {"releases": releases, "errors": errors}
+    return {"releases": releases, "errors": errors, "left_out": left_out}
 
 
 class InspectRequest(BaseModel):

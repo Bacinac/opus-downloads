@@ -108,7 +108,12 @@ export type SearchFailure = {
 	detail: string;
 };
 
+export type SearchLeftOut = SearchFailure & {
+	source: string;
+};
+
 export type SearchResponse = {
 	releases: Release[];
 	errors: SearchFailure[];
+	left_out: SearchLeftOut[];
 };

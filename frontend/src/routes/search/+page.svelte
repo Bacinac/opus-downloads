@@ -20,7 +20,7 @@
 		toasts
 	} from '#lib/kit/index.js';
 	import { engines } from '#lib/engines/engines.svelte.js';
-	import type { Release, SearchFailure, SearchResponse } from '#lib/core/types.js';
+	import type { Release, SearchFailure, SearchLeftOut, SearchResponse } from '#lib/core/types.js';
 
 	const TYPES = ['any', 'movie', 'tv', 'music'] as const;
 
@@ -37,6 +37,7 @@
 	let grabbing = $state<number | null>(null);
 	let results = $state<Release[] | null>(null);
 	let errors = $state<SearchFailure[]>([]);
+	let leftOut = $state<SearchLeftOut[]>([]);
 	let failure = $state<string | null>(null);
 
 	async function run() {
@@ -44,12 +45,14 @@
 		searching = true;
 		failure = null;
 		errors = [];
+		leftOut = [];
 		const answer = await request<SearchResponse>('/api/search', json({ query, type: chosen[0], engines: asked }), {
 			failed: (detail) => (failure = detail)
 		});
 		if (answer) {
 			results = answer.releases;
 			errors = answer.errors;
+			leftOut = answer.left_out;
 		}
 		searching = false;
 	}
@@ -109,6 +112,16 @@
 				<ul>
 					{#each errors as error}
 						<li>{t(`engine.${error.engine}` as MessageKey)}: {error.detail}</li>
+					{/each}
+				</ul>
+			</Notice>
+		{/if}
+		{#if leftOut.length}
+			<Notice tone="warn">
+				<p>{t('search.leftOut')}</p>
+				<ul>
+					{#each leftOut as missed}
+						<li>{t(`engine.${missed.engine}` as MessageKey)} · {missed.source}: {missed.detail}</li>
 					{/each}
 				</ul>
 			</Notice>

@@ -108,6 +108,7 @@ export const hr = {
 	'search.noResults': 'Nema rezultata.',
 	'search.placeholder': 'Naziv (film, serija, izvođač, album…)',
 	'search.partialFailures': 'Neki pogoni nisu mogli odgovoriti:',
+	'search.leftOut': 'Neki izvori nisu odgovorili:',
 	'search.searching': 'Tražim…',
 	'search.type.any': 'Sve',
 	'search.type.movie': 'Film',

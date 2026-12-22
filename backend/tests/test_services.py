@@ -10,7 +10,7 @@ import httpx
 import pytest
 
 from opus.config import settings
-from opus.engines import qbittorrent, release_link, sabnzbd, slskd, watch
+from opus.engines import prowlarr, qbittorrent, release_link, sabnzbd, slskd, watch
 from opus.engines.base import EngineConfig, EngineError, EngineMode, ReleaseUnreachable
 from opus.engines.catalog import SPEC_BY_NAME
 
@@ -815,3 +815,17 @@ async def test_a_post_read_once_is_not_fetched_again_but_its_articles_are_asked_
         assert contents.available and contents.articles_sampled == 2
     assert len([u for u in fetched if "usenet.example" in u]) == 1
     assert len(asked) == 2
+
+
+@pytest.mark.parametrize(("raised", "said"), [
+    (httpx.ReadTimeout(""), "prowlarr: ReadTimeout after 15 s"),
+    (httpx.ConnectError(""), "prowlarr: ConnectError"),
+    (httpx.ConnectError("[Errno 111] Connection refused"), "prowlarr: [Errno 111] Connection refused"),
+])
+async def test_a_failure_that_carries_no_text_still_says_what_it_was(route, raised, said):
+    def handler(request):
+        raise raised
+    route(handler)
+    with pytest.raises(EngineError) as refused:
+        await engine(prowlarr.ProwlarrEngine, "prowlarr", "http://prowlarr", "/landing").probe()
+    assert str(refused.value) == said

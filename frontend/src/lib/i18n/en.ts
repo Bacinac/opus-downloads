@@ -108,6 +108,7 @@ export const en = {
 	'search.noResults': 'No results.',
 	'search.placeholder': 'Title (movie, series, artist, album…)',
 	'search.partialFailures': 'Some engines could not answer:',
+	'search.leftOut': 'Some sources did not answer:',
 	'search.searching': 'Searching…',
 	'search.type.any': 'All',
 	'search.type.movie': 'Movie',

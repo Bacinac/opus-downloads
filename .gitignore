@@ -1,5 +1,6 @@
 .env
 volumes/
+/.worktrees/
 backend/revision.json
 __pycache__/
 *.pyc

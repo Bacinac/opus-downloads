@@ -304,7 +304,17 @@ class Engine(abc.ABC):
             await self.ensure_namespace(folder)
 
 
+@dataclass(frozen=True)
+class LeftOut:
+    """A source a search could not ask, while the engine's other sources answered."""
+    source: str
+    detail: str
+
+
 class Searcher(Engine):
+    # set by the last search of an engine that asks several sources
+    left_out: tuple[LeftOut, ...] = ()
+
     @abc.abstractmethod
     async def search(self, query: str, type: str) -> list[Release]:
         ...

@@ -33,8 +33,10 @@ async def service_client(engine: str, base_url: str, *, headers: dict | None = N
                 f"{engine}: {exc.request.method} {exc.request.url.path} "
                 f"→ HTTP {exc.response.status_code}"
             ) from exc
+        except httpx.TimeoutException as exc:
+            raise EngineError(f"{engine}: {type(exc).__name__} after {timeout:g} s") from exc
         except httpx.HTTPError as exc:
-            raise EngineError(f"{engine}: {exc}") from exc
+            raise EngineError(f"{engine}: {str(exc) or type(exc).__name__}") from exc
         except json.JSONDecodeError as exc:
             raise EngineError(f"{engine}: answered with something that is not JSON ({exc})") from exc
 
