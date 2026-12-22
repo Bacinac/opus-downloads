@@ -61,6 +61,7 @@
 		if (path === '/api/auth/devices') return answer({ devices: [{ id: 1, name: 'OPUS TV · living room', module: 'player', collected: true, seen_at: now }] });
 		if (path.startsWith('/api/auth/')) return answer({ ok: true });
 		if (path === '/api/words') return answer({ hr: {}, en: {} });
+		if (path === '/api/photos/people') return answer([]);
 		if (path === '/api/engines') return answer(clone(engines));
 		if (path.startsWith('/api/engines/')) return answer({ ok: true });
 		if (path === '/api/settings') {
